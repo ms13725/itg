@@ -8,7 +8,7 @@ m and n from the "QS on (m=.., n=..)" line run_optimization.py prints into the o
 checked before anything is submitted. Standard library only, so it runs with the login node's python3.
 
 Usage: python3 scripts/replot_runs.py <optim_dir> [<optim_dir> ...] [--dry-run]
-       python3 scripts/replot_runs.py --all [--dry-run]
+       python3 scripts/replot_runs.py --all [--dry-run]   (runs/optim-*, runs/success/optim-*, runs/fail/optim-*)
 """
 
 import argparse
@@ -26,6 +26,12 @@ REPLOT = SCRIPT_DIR / 'replot.slurm'
 # Anchored on the timestamp, so a negative iota (optim-x-8--0.42-...) still parses
 FOLDER_RE = re.compile(r'^optim-.+-(?P<aspect>[^-]+)-(?P<iota>-?[^-]+)-\d{8}_\d{6}$')
 QS_RE = re.compile(r'QS on \(m=(-?\d+), n=(-?\d+)\)')
+
+
+def label(optim_dir):
+    """Folder name for messages, with success/ or fail/ in front for sorted sweeps."""
+    optim_dir = Path(optim_dir)
+    return f'{optim_dir.parent.name}/{optim_dir.name}' if optim_dir.parent.name in ('success', 'fail') else optim_dir.name
 
 
 def params_from_file(params_file):
@@ -86,14 +92,17 @@ def check_folder(optim_dir):
 def main():
     parser = argparse.ArgumentParser(description='Regenerate the plots of finished optim-* sweep folders.')
     parser.add_argument('optim_dirs', nargs='*', help='optim-* folders to replot')
-    parser.add_argument('--all', action='store_true', help='replot every optim-* folder in runs/')
+    parser.add_argument('--all', action='store_true',
+                        help='replot every optim-* folder in runs/, runs/success/ and runs/fail/')
     parser.add_argument('--dry-run', action='store_true', help='print the commands without submitting anything')
     args = parser.parse_args()
 
     if args.all == bool(args.optim_dirs):
         parser.error('give either optim-* folders or --all')
     if args.all:
-        optim_dirs = sorted(d for d in RUNS_DIR.glob('optim-*') if d.is_dir())
+        # unsorted sweeps, plus the halves sort_runs.py moved into success/ and fail/
+        found = [d for pattern in ('optim-*', 'success/optim-*', 'fail/optim-*') for d in RUNS_DIR.glob(pattern)]
+        optim_dirs = sorted(d for d in found if d.is_dir())
         if not optim_dirs:
             sys.exit(f'no optim-* folders in {RUNS_DIR}')
     else:
@@ -103,7 +112,7 @@ def main():
     for optim_dir in optim_dirs:
         replot_args, error = check_folder(optim_dir)
         if error:
-            errors.append(f'{optim_dir.name}: {error}')
+            errors.append(f'{label(optim_dir)}: {error}')
         else:
             jobs.append(replot_args)
 
@@ -116,7 +125,7 @@ def main():
     failed = []
     for k, replot_args in enumerate(jobs, start=1):
         optim_dir, aspect, iota, m, n = replot_args
-        print(f'[{k}/{len(jobs)}] {Path(optim_dir).name} aspect={aspect} iota={iota} m={m} n={n}', flush=True)
+        print(f'[{k}/{len(jobs)}] {label(optim_dir)} aspect={aspect} iota={iota} m={m} n={n}', flush=True)
         command = ['sbatch', str(REPLOT)] + replot_args
         if args.dry_run:
             print('  ' + ' '.join(command))

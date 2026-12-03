@@ -18,6 +18,7 @@ scripts/                 what you run / submit
   sweep_run.py           CSV of parameter sets → one batch_run.bash call per row
   replot_runs.py         regenerate the plots of finished optim-* folders → one replot.slurm job per folder
   replot.slurm           post-processing only (no optimization) for every run in one optim-* folder
+  sort_runs.py           move finished runs into runs/success/ or runs/fail/ by distance from the targets
 src/                     python run by the jobs
   run_optimization.py    builds and solves the least-squares problem
   grid_geom_features.py  turbulence proxy objective (targets 1–5)
@@ -32,7 +33,7 @@ inputs/
   sweeps/                parameter-sweep CSVs (param_sweep.csv)
 legacy/                  older single-run scripts, kept for reference only
 optimZips/               archived results of past runs
-runs/                    (cluster only, gitignored) one optim-* folder per launched sweep
+runs/                    (cluster only, gitignored) one optim-* folder per launched sweep, plus success/ and fail/
 ```
 
 `src/` is flat on purpose. The scripts import each other as siblings (`plot_surfaces` → `make_paraview`,
@@ -108,6 +109,36 @@ python3 scripts/replot_runs.py --all                                            
   `QS on (m=.., n=..)` line in the `optim_*.out` logs.
 - Every folder is checked before anything is submitted.
 - One folder can also be replotted by hand: `cd <optim-dir> && sbatch /scratch/ms13725/codes/scripts/replot.slurm <optim-dir> 8 1.24 1 -1`.
+- `--all` also finds the sweep folders that `sort_runs.py` has moved into `success/` and `fail/`.
+
+### Sorting finished runs
+
+Once a sweep's jobs have finished, sort its runs by how close they got to the aspect and iota targets:
+
+```bash
+python3 scripts/sort_runs.py --all --dry-run                      # print the verdicts, move nothing
+python3 scripts/sort_runs.py --all                                # every unsorted runs/optim-*
+python3 scripts/sort_runs.py runs/optim-... --iota-tol 0.15       # one folder, looser iota tolerance
+```
+
+- **What's judged:** each run separately, at the lowest-objective evaluation of its last continuation stage (the
+  optimizer's final point). Aspect and iota are recovered as `F(0) + target` and `F(1) + target` from the last
+  `residuals_*.dat`.
+- **Success:** both relative errors are within tolerance: `|aspect − target| / target ≤ 5%` and
+  `|iota − target| / |target| ≤ 10%`. The defaults are constants at the top of the script, and `--aspect-tol` /
+  `--iota-tol` override them. Turbulence and QS aren't used for sorting.
+- **Fail:** outside tolerance, or no `wout_final.nc` (crash or time limit), or no valid evaluation.
+- **Where runs go:** each run moves to `runs/success/<optim-folder>/` or `runs/fail/<optim-folder>/`, together with
+  its own `optim_<jobid>_<task>.out/.err`. A sweep usually ends up split across both.
+- **Sweep-level files:** each half gets a copy of `run_params.txt` (written if the sweep predates it) and of any
+  `replot_*` logs. The emptied original folder is removed.
+- **`sort_result.txt`:** each moved run gets one, with the verdict, the final values, the relative errors and the
+  tolerances used.
+- **Safety:**
+  - every folder is checked before anything moves;
+  - sweeps with jobs still in `squeue` are skipped;
+  - an existing destination run is never overwritten (that sweep is skipped);
+  - `--all` only looks at unsorted `runs/optim-*`.
 
 > **No directory in a run path may contain `input.`** VMEC names its output files from everything after the first
 > `input.` in the input file's *full path*. Such a directory gives a `cdfcrt ... nf_create` error and no wout file.
@@ -196,6 +227,9 @@ runs/optim-<name>-<aspect>-<iota>-<timestamp>/
     wout_*.nc                         VMEC outputs from the optimization
     wout_final.nc                     equilibrium at the optimum
     plots/
+
+runs/success/<optim folder>/, runs/fail/<optim folder>/   after sort_runs.py: same layout, holding only the
+                                                           runs with that verdict, each with a sort_result.txt
 ```
 
 Files in `plots/`, shown with the example suffix `_nfp4_3qs` (nfp 4, target 3, QS on):
