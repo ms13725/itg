@@ -119,7 +119,13 @@ Once a sweep's jobs have finished, sort its runs by how close they got to the as
 python3 scripts/sort_runs.py --all --dry-run                      # print the verdicts, move nothing
 python3 scripts/sort_runs.py --all                                # every unsorted runs/optim-*
 python3 scripts/sort_runs.py runs/optim-... --iota-tol 0.15       # one folder, looser iota tolerance
+python3 scripts/sort_runs.py --all --resort --iota-tol 0.15       # re-judge already-sorted runs too
 ```
+
+**Changing tolerances later:** `--resort` judges the runs in `success/` and `fail/` again. A run whose verdict
+changes moves to the other side, with its logs. A run that stays gets its `sort_result.txt` rewritten with the new
+tolerances. A half left with no runs is removed. Try it with `--dry-run` first: the `was -> now` column shows which
+runs would switch.
 
 - **What's judged:** each run separately, at the lowest-objective evaluation of its last continuation stage (the
   optimizer's final point). Aspect and iota are recovered as `F(0) + target` and `F(1) + target` from the last
@@ -138,7 +144,7 @@ python3 scripts/sort_runs.py runs/optim-... --iota-tol 0.15       # one folder, 
   - every folder is checked before anything moves;
   - sweeps with jobs still in `squeue` are skipped;
   - an existing destination run is never overwritten (that sweep is skipped);
-  - `--all` only looks at unsorted `runs/optim-*`.
+  - `--all` only looks at unsorted `runs/optim-*` unless `--resort` is given.
 
 > **No directory in a run path may contain `input.`** VMEC names its output files from everything after the first
 > `input.` in the input file's *full path*. Such a directory gives a `cdfcrt ... nf_create` error and no wout file.

@@ -13,12 +13,16 @@ logs. Each destination sweep folder gets a copy of run_params.txt (written if th
 replot_*.out/.err logs, and each moved run gets a sort_result.txt with the numbers behind its verdict. The original
 optim-* folder is removed once it's empty.
 
+With --resort, already-sorted sweep halves (runs/success/optim-*, runs/fail/optim-*) are judged again, e.g. with new
+tolerances: a run whose verdict is unchanged stays put and only its sort_result.txt is rewritten; a run whose verdict
+changed moves to the other side. A half left with no runs is removed.
+
 Targets come from run_params.txt, or from the folder name and logs for older sweeps (same as replot_runs.py). Sweeps
 with jobs still in squeue are skipped. Everything is checked before anything moves. Standard library only, so it
 runs with the login node's python3.
 
-Usage: python3 scripts/sort_runs.py <optim_dir> [<optim_dir> ...] [--dry-run] [--aspect-tol X] [--iota-tol X]
-       python3 scripts/sort_runs.py --all [--dry-run] [--aspect-tol X] [--iota-tol X]
+Usage: python3 scripts/sort_runs.py <optim_dir> [<optim_dir> ...] [--resort] [--dry-run] [--aspect-tol X] [--iota-tol X]
+       python3 scripts/sort_runs.py --all [--resort] [--dry-run] [--aspect-tol X] [--iota-tol X]
 """
 
 import argparse
@@ -31,13 +35,19 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from replot_runs import RUNS_DIR, params_from_file, params_from_name_and_logs
+from replot_runs import RUNS_DIR, label, params_from_file, params_from_name_and_logs
 
 ASPECT_TOL = 0.05  # relative error allowed in the final aspect ratio
 IOTA_TOL = 0.10    # relative error allowed in the final mean iota
 
 JOB_LOG_RE = re.compile(r'^(?:optim|replot)_(\d+)')
 SWEEP_FILES = ['run_params.txt', 'replot_*.out', 'replot_*.err']  # copied to each destination sweep folder
+VERDICTS = ('success', 'fail')
+
+
+def side_of(optim_dir):
+    """'success' or 'fail' for a sorted sweep half, 'unsorted' for a folder directly in runs/."""
+    return optim_dir.parent.name if optim_dir.parent.name in VERDICTS else 'unsorted'
 
 
 def running_job_ids():
@@ -142,9 +152,14 @@ def write_sort_result(run_dir, result, targets, aspect_tol, iota_tol):
 
 
 def move_sweep(optim_dir, targets, results, aspect_tol, iota_tol):
-    """Move every run of one sweep to runs/<verdict>/<sweep>/, then clean up the emptied optim-* folder."""
+    """Move each run of one sweep folder to runs/<verdict>/<sweep>/ (runs already on the right side stay put), then
+    clean up the folder if no runs are left in it."""
     sweep_files = [f for pattern in SWEEP_FILES for f in optim_dir.glob(pattern)]
     for run_name, result in results:
+        if result['verdict'] == side_of(optim_dir):
+            write_sort_result(optim_dir / run_name, result, targets, aspect_tol, iota_tol)
+            continue
+
         dest_sweep = RUNS_DIR / result['verdict'] / optim_dir.name
         dest_sweep.mkdir(parents=True, exist_ok=True)
 
@@ -163,11 +178,13 @@ def move_sweep(optim_dir, targets, results, aspect_tol, iota_tol):
         shutil.move(str(optim_dir / run_name), str(dest_sweep / run_name))
         write_sort_result(dest_sweep / run_name, result, targets, aspect_tol, iota_tol)
 
+    if any(d.is_dir() for d in optim_dir.glob('t[1-5]_*qs')):
+        return  # some runs stayed (re-sort), so the folder keeps its sweep-level files
     for f in sweep_files:
         f.unlink()
     leftovers = sorted(f.name for f in optim_dir.iterdir())
     if leftovers:
-        print(f'  kept {optim_dir.name}: not empty after sorting ({", ".join(leftovers)})')
+        print(f'  kept {label(optim_dir)}: not empty after sorting ({", ".join(leftovers)})')
     else:
         optim_dir.rmdir()
 
@@ -180,6 +197,8 @@ def main():
     parser = argparse.ArgumentParser(description='Sort finished runs into runs/success/ and runs/fail/.')
     parser.add_argument('optim_dirs', nargs='*', help='optim-* folders to sort')
     parser.add_argument('--all', action='store_true', help='sort every unsorted optim-* folder in runs/')
+    parser.add_argument('--resort', action='store_true',
+                        help='also re-judge already-sorted runs in runs/success/ and runs/fail/ (e.g. new tolerances)')
     parser.add_argument('--dry-run', action='store_true', help='print the verdicts without moving anything')
     parser.add_argument('--aspect-tol', type=float, default=ASPECT_TOL,
                         help=f'allowed relative error in aspect ratio (default {ASPECT_TOL})')
@@ -190,9 +209,10 @@ def main():
     if args.all == bool(args.optim_dirs):
         parser.error('give either optim-* folders or --all')
     if args.all:
-        optim_dirs = sorted(d for d in RUNS_DIR.glob('optim-*') if d.is_dir())
+        patterns = ['optim-*'] + ([f'{v}/optim-*' for v in VERDICTS] if args.resort else [])
+        optim_dirs = sorted(d for p in patterns for d in RUNS_DIR.glob(p) if d.is_dir())
         if not optim_dirs:
-            sys.exit(f'no unsorted optim-* folders in {RUNS_DIR}')
+            sys.exit(f'no {"" if args.resort else "unsorted "}optim-* folders in {RUNS_DIR}')
     else:
         optim_dirs = [Path(d).resolve() for d in args.optim_dirs]
 
@@ -204,6 +224,9 @@ def main():
     for optim_dir in optim_dirs:
         if not optim_dir.is_dir():
             errors.append(f'{optim_dir.name}: not a directory')
+            continue
+        if side_of(optim_dir) != 'unsorted' and not args.resort:
+            errors.append(f'{label(optim_dir)}: already sorted; use --resort to judge it again')
             continue
         active = sweep_job_ids(optim_dir) & (running or set())
         if active:
@@ -222,8 +245,10 @@ def main():
         aspect_target, iota_target = float(targets[0]), float(targets[1])
         results = [(d.name, classify(d, aspect_target, iota_target, args.aspect_tol, args.iota_tol))
                    for d in run_dirs]
+        # A run already on its verdict's side doesn't move, so only a different existing run is a clash
         conflicts = [f"{r['verdict']}/{optim_dir.name}/{name}" for name, r in results
-                     if (RUNS_DIR / r['verdict'] / optim_dir.name / name).exists()]
+                     if r['verdict'] != side_of(optim_dir)
+                     and (RUNS_DIR / r['verdict'] / optim_dir.name / name).exists()]
         if conflicts:
             skipped.append(f'{optim_dir.name}: already exists: {", ".join(conflicts)}')
             continue
@@ -236,22 +261,30 @@ def main():
         sys.exit(1)
 
     print(f'tolerances: aspect {args.aspect_tol:.0%}, iota {args.iota_tol:.0%}')
-    print(f'  {"run":<8} {"aspect":>8} {"err":>6} {"iota":>8} {"err":>6}  verdict  reason')
-    counts = {'success': 0, 'fail': 0}
+    print(f'  {"run":<8} {"aspect":>8} {"err":>6} {"iota":>8} {"err":>6}  {"was -> now":<20}  reason')
+    moved = {'success': 0, 'fail': 0}
+    stayed = 0
     for optim_dir, targets, results in sweeps:
-        print(f'{optim_dir.name}  (aspect target {targets[0]}, iota target {targets[1]})')
+        print(f'{label(optim_dir)}  (aspect target {targets[0]}, iota target {targets[1]})')
+        side = side_of(optim_dir)
         for name, r in results:
-            counts[r['verdict']] += 1
+            if r['verdict'] == side:
+                stayed += 1
+            else:
+                moved[r['verdict']] += 1
+            change = f"{side} -> {r['verdict']}"
             print(f"  {name:<8} {fmt(r['aspect'], r.get('aspect_err'))} {fmt(r['iota'], r.get('iota_err'))}"
-                  f"  {r['verdict']:<7}  {r['reason']}")
+                  f"  {change:<20}  {r['reason']}")
         if not args.dry_run:
             move_sweep(optim_dir, targets, results, args.aspect_tol, args.iota_tol)
 
     for s in skipped:
         print(f'skipped {s}')
     action = 'would move' if args.dry_run else 'moved'
-    print(f'{action} {counts["success"]} run(s) to success/, {counts["fail"]} to fail/; '
-          f'{len(skipped)} folder(s) skipped')
+    summary = f'{action} {moved["success"]} run(s) to success/, {moved["fail"]} to fail/'
+    if args.resort:
+        summary += f'; {stayed} already on the right side'
+    print(f'{summary}; {len(skipped)} folder(s) skipped')
 
 
 if __name__ == '__main__':
